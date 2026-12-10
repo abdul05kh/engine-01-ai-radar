@@ -1,0 +1,23 @@
+{
+  "name": "engine-01-ai-radar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Future Signal AI - 100% CPU cloud video engine for YouTube Shorts & Instagram Reels",
+  "scripts": {
+    "build": "remotion bundle src/index.ts",
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render TechRepoCard out/daily_short.mp4",
+    "render:test": "remotion render TechRepoCard out/test_engine01_9x16.mp4"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.250",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.250"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "typescript": "^5.7.2"
+  }
+}

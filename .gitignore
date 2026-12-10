@@ -1,0 +1,31 @@
+# Secrets & Credentials (explicitly targeted — do NOT block package.json / tsconfig.json)
+.env
+.env.*
+rclone.conf
+client_secret*.json
+token*.json
+credentials*.json
+*service_account*.json
+
+# Build / Pipeline Artifacts
+work/
+out/
+node_modules/
+public/master_audio.wav
+public/timeline.json
+
+# Model Weights & ONNX Cache
+*.onnx
+*.safetensors
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

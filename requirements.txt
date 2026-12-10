@@ -1,0 +1,14 @@
+requests>=2.31.0
+google-genai>=1.0.0
+kokoro-onnx>=0.4.4
+pocket-tts>=1.0.0
+soundfile>=0.12.0
+faster-whisper>=1.1.0
+numpy>=2.0.2
+edge-tts>=7.0.0
+google-api-python-client>=2.140.0
+google-auth>=2.30.0
+google-auth-oauthlib>=1.2.0
+pytest>=8.0.0
+# Optional local-only Tier 1 (loaded via try/except ImportError if installed; excluded from CI for fast builds):
+# chatterbox-tts>=0.1.6
