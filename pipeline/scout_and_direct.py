@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,14 @@ import requests
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WORK_DIR = ROOT_DIR / "work"
 OUTPUT_PATH = WORK_DIR / "director_sheet.json"
+
+GEMINI_MODEL_CASCADE = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
+]
+GEMINI_RETRY_BACKOFFS_SEC = (15, 30)
 
 VALID_SFX_FILES = {"whoosh_air.wav", "sub_thump.wav", "mech_click.wav"}
 LEGACY_SFX_MAP = {
@@ -1170,6 +1179,30 @@ def build_deterministic_director_sheet(repos: list[dict[str, Any]]) -> dict[str,
     )
 
 
+def get_gemini_model_cascade() -> list[str]:
+    """Build prioritized Gemini model cascade with optional GEMINI_MODEL override at index 0."""
+    cascade: list[str] = []
+    override = os.environ.get("GEMINI_MODEL", "").strip()
+    if override:
+        cascade.append(override)
+    for model_name in GEMINI_MODEL_CASCADE:
+        if model_name not in cascade:
+            cascade.append(model_name)
+    return cascade
+
+
+def _is_retryable_gemini_error(exc: Exception) -> bool:
+    """Return True on temporary 503 UNAVAILABLE or 429 RESOURCE_EXHAUSTED spikes."""
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (429, 503):
+        return True
+    msg = str(exc).upper()
+    return any(
+        token in msg
+        for token in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "RATE LIMIT", "OVERLOADED")
+    )
+
+
 def call_gemini_director(repos: list[dict[str, Any]], api_key: str) -> dict[str, Any]:
     from google import genai
     from google.genai import types
@@ -1240,21 +1273,59 @@ Return ONLY valid JSON matching:
 }}
 """.strip()
 
-    resp = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.4,
-        ),
-    )
-    raw_text = (resp.text or "").strip()
-    if not raw_text:
-        raise RuntimeError("Gemini 2.5 Flash returned empty response.")
-    if raw_text.startswith("```"):
-        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
-    payload = json.loads(raw_text)
-    return validate_and_normalize_sheet(payload, repos=repos, source_mode="gemini-2.5-flash")
+    models = get_gemini_model_cascade()
+    max_attempts = 1 + len(GEMINI_RETRY_BACKOFFS_SEC)
+    last_error: Exception | None = None
+
+    for model_name in models:
+        for attempt in range(max_attempts):
+            print(
+                f"[scout_and_direct] Calling Gemini director model={model_name} "
+                f"(attempt {attempt + 1}/{max_attempts})..."
+            )
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.4,
+                    ),
+                )
+                raw_text = (resp.text or "").strip()
+                if not raw_text:
+                    raise RuntimeError(f"Gemini model {model_name} returned empty response.")
+                if raw_text.startswith("```"):
+                    raw_text = re.sub(
+                        r"^```(?:json)?\s*|\s*```$",
+                        "",
+                        raw_text,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    ).strip()
+                payload = json.loads(raw_text)
+                return validate_and_normalize_sheet(
+                    payload,
+                    repos=repos,
+                    source_mode=f"gemini:{model_name}",
+                )
+            except Exception as exc:
+                last_error = exc
+                if _is_retryable_gemini_error(exc) and attempt < len(GEMINI_RETRY_BACKOFFS_SEC):
+                    delay_sec = GEMINI_RETRY_BACKOFFS_SEC[attempt]
+                    print(
+                        f"[scout_and_direct] Temporary error on {model_name} ({exc}); "
+                        f"retrying in {delay_sec}s...",
+                        file=sys.stderr,
+                    )
+                    time.sleep(delay_sec)
+                    continue
+                print(
+                    f"[scout_and_direct] Model {model_name} failed ({exc}); advancing cascade.",
+                    file=sys.stderr,
+                )
+                break
+
+    raise RuntimeError(f"All Gemini director models in cascade {models} failed. Last error: {last_error}")
 
 
 def _normalize_shot_direction(
@@ -1471,7 +1542,6 @@ def main() -> int:
         print(f"  #{idx}: {r['repo_name']} ({r['stars']} stars) - {r['tagline']}")
 
     if gemini_key:
-        print("[scout_and_direct] Calling Gemini 2.5 Flash director...")
         sheet = call_gemini_director(repos, gemini_key)
     else:
         print(
