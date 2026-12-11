@@ -60,8 +60,7 @@ TRAILING_PAD_MS = 250
 
 KOKORO_MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
 KOKORO_VOICES_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-POCKET_DEFAULT_PROMPT = "hf://kyutai/tts-voices/alba-mackenna/casual.wav"
-POCKET_BUILTIN_FALLBACK_VOICES = ("alba", "marius")
+POCKET_VOICE_FALLBACKS = ("marius", "javert", "alba")
 
 LEGACY_SFX_FILES = ("ding.wav", "pop.wav", "whoosh.wav", "boom.wav", "tick.wav")
 LEGACY_SFX_MAP = {
@@ -303,6 +302,26 @@ def _plain_script_text(text: str, strip_expression_tags: bool = True) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def normalize_text_for_tts(text: str, tier: str) -> str:
+    """
+    Normalize narration text right before TTS synthesis without mutating caption text:
+    - Convert standalone uppercase REPO / REPOS -> repo / repos and SaaS -> sass
+      so pocket-tts and kokoro-onnx pronounce them naturally instead of spelling letters.
+    - When tier != 'chatterbox' (and != 'chatterbox-tts'), strip [...] paralinguistic tags.
+    - Collapse extra whitespace cleanly.
+    """
+    cleaned = re.sub(r"<[^>]+>", " ", text)
+    cleaned = re.sub(r"\bREPOS\b", "repos", cleaned)
+    cleaned = re.sub(r"\bREPO\b", "repo", cleaned)
+    cleaned = re.sub(r"\bSaaS\b", "sass", cleaned)
+
+    tier_norm = tier.strip().lower()
+    if tier_norm not in {"chatterbox", "chatterbox-tts"}:
+        cleaned = re.sub(r"\[[^\]]+\]", " ", cleaned)
+
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def clean_narration_for_tts(text: str, preserve_expression_tags: bool = False) -> str:
     """
     Normalize narration into a single continuous utterance with zero XML/SSML break tags.
@@ -396,13 +415,15 @@ class _HumanizedTTSWaterfall:
             return False
         try:
             model = TTSModel.load_model()
+            preferred_voice = os.getenv("POCKET_TTS_VOICE", "marius").strip() or "marius"
             prompt_candidates: list[str] = []
             if NARRATOR_REF_SAFETENSORS.exists():
                 prompt_candidates.append(str(NARRATOR_REF_SAFETENSORS))
             if NARRATOR_REF_WAV.exists():
                 prompt_candidates.append(str(NARRATOR_REF_WAV))
-            prompt_candidates.append(POCKET_DEFAULT_PROMPT)
-            prompt_candidates.extend(POCKET_BUILTIN_FALLBACK_VOICES)
+            for voice_name in (preferred_voice, *POCKET_VOICE_FALLBACKS):
+                if voice_name not in prompt_candidates:
+                    prompt_candidates.append(voice_name)
 
             voice_state = None
             chosen_prompt = ""
@@ -469,12 +490,12 @@ class _HumanizedTTSWaterfall:
             return self.tier_name
         raise RuntimeError("All TTS tiers (chatterbox-tts, pocket-tts, kokoro-onnx, edge-tts) failed to initialize.")
 
-    def synthesize_scene(self, raw_text: str, out_audio: Path) -> tuple[Path, str, str]:
+    def synthesize_scene_audio(self, raw_text: str, out_audio: Path) -> tuple[Path, str, str]:
         self.ensure_initialized()
 
         if self.tier_name == "chatterbox-tts":
             try:
-                tts_text = clean_narration_for_tts(raw_text, preserve_expression_tags=True)
+                tts_text = normalize_text_for_tts(raw_text, tier="chatterbox")
                 if NARRATOR_REF_WAV.exists():
                     wav = self._chatterbox_model.generate(tts_text, audio_prompt_path=str(NARRATOR_REF_WAV))
                 else:
@@ -492,7 +513,7 @@ class _HumanizedTTSWaterfall:
 
         if self.tier_name == "pocket-tts":
             try:
-                clean_text = clean_narration_for_tts(raw_text, preserve_expression_tags=False)
+                clean_text = normalize_text_for_tts(raw_text, tier="pocket-tts")
                 audio = self._pocket_model.generate_audio(
                     self._pocket_state,
                     clean_text,
@@ -510,7 +531,7 @@ class _HumanizedTTSWaterfall:
                 self._init_tier3_kokoro()
 
         if self.tier_name == "kokoro-onnx":
-            clean_text = clean_narration_for_tts(raw_text, preserve_expression_tags=False)
+            clean_text = normalize_text_for_tts(raw_text, tier="kokoro-onnx")
             samples, sr = self._kokoro.create(
                 clean_text,
                 voice=self._kokoro_voice,
@@ -522,10 +543,13 @@ class _HumanizedTTSWaterfall:
             return wav_path, self.voice_label, self.tier_name
 
         # Emergency edge-tts fallback
-        clean_text = clean_narration_for_tts(raw_text, preserve_expression_tags=False)
+        clean_text = normalize_text_for_tts(raw_text, tier="edge-tts")
         mp3_path = out_audio.with_suffix(".mp3")
         voice = asyncio.run(_synthesize_scene_mp3(clean_text, mp3_path))
         return mp3_path, voice, "edge-tts-emergency"
+
+    def synthesize_scene(self, raw_text: str, out_audio: Path) -> tuple[Path, str, str]:
+        return self.synthesize_scene_audio(raw_text, out_audio)
 
 
 async def _synthesize_scene_mp3(text: str, out_mp3: Path) -> str:
@@ -577,7 +601,7 @@ def synthesize_and_clean_scenes(
         caption_text = clean_narration_for_tts(raw_narration, preserve_expression_tags=False)
         raw_audio_base = tmp_dir / f"{sc['id']}_full"
         clean_wav = tmp_dir / f"{sc['id']}_clean.wav"
-        raw_audio_path, used_voice, _used_tier = tts.synthesize_scene(raw_narration, raw_audio_base)
+        raw_audio_path, used_voice, _used_tier = tts.synthesize_scene_audio(raw_narration, raw_audio_base)
 
         # Only strip dead gaps > 0.45s so natural mid-sentence breaths remain intact
         _run(

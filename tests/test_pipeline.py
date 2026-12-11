@@ -561,15 +561,23 @@ def test_spoken_stars_formatting_loop_nodes_and_platform_copy() -> None:
     assert 45 <= len(pc["yt_title"]) <= 58
     assert "#Shorts" in pc["yt_description"]
     for r in repos:
+        expected_url = f"https://github.com/{r['repo_name']}"
         assert r["repo_name"] in pc["yt_description"]
+        assert expected_url in pc["yt_description"]
+        assert expected_url in pc["yt_pinned_comment"]
     assert 12 <= len(pc["yt_tags"]) <= 15
     assert len(",".join(pc["yt_tags"])) < 450
-    assert "Comment REPO" in pc["yt_pinned_comment"]
+    assert "Comment REPO" not in pc["yt_pinned_comment"]
     assert "Comment REPO" in pc["ig_caption"]
     assert len(re.findall(r"#\w+", pc["ig_caption"])) == 5
     assert "Comment REPO" in pc["encore_alt_caption"]
     assert sheet["title"] == pc["yt_title"]
     assert sheet["pinned_comment"] == pc["yt_pinned_comment"]
+
+    # Spoken narration uses lowercase "repo" while visual_payload/CTA keep uppercase "REPO"
+    assert "comment repo" in sheet["scenes"][4]["narration_text"].lower()
+    assert "REPO" not in sheet["scenes"][4]["narration_text"]
+    assert sheet["scenes"][4]["visual_payload"]["comment_keyword"] == "REPO"
 
 
 def test_expression_tags_stripped_before_caption_alignment_and_crimson_word() -> None:
@@ -779,6 +787,96 @@ def test_publish_instagram_passes_optional_cover_url_and_ig_caption(
     rc_no_cover = publish_instagram.publish_instagram(video_file, strict=True, cover_url=None)
     assert rc_no_cover == 0
     assert "cover_url" not in post_calls[0]["data"]
+
+
+def test_normalize_text_for_tts_and_503_cascade(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    # 1. REPO/REPOS/SaaS pronunciation + tag stripping by tier
+    assert (
+        voice_and_align.normalize_text_for_tts("Comment REPO [chuckle] for SaaS", tier="pocket-tts")
+        == "Comment repo for sass"
+    )
+    assert (
+        voice_and_align.normalize_text_for_tts("Three REPOS [sigh] replace SaaS tools.", tier="kokoro-onnx")
+        == "Three repos replace sass tools."
+    )
+    assert (
+        voice_and_align.normalize_text_for_tts("Comment REPO [chuckle] for SaaS", tier="chatterbox")
+        == "Comment repo [chuckle] for sass"
+    )
+
+    # 2. 503/429 retry cascade (10s, 20s backoff) + GEMINI_MODEL override
+    assert scout_and_direct.GEMINI_RETRY_BACKOFFS_SEC == (10, 20)
+    sleeps: list[int] = []
+    calls: list[str] = []
+    monkeypatch.setattr(scout_and_direct.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setenv("GEMINI_MODEL", "custom-override")
+
+    fake_repos = [
+        {
+            "repo_name": "a/alpha",
+            "short_name": "alpha",
+            "stars": 1500,
+            "tagline": "Alpha AI tool",
+            "language": "Python",
+            "license": "MIT",
+        },
+        {
+            "repo_name": "b/beta",
+            "short_name": "beta",
+            "stars": 2500,
+            "tagline": "Beta AI tool",
+            "language": "Rust",
+            "license": "MIT",
+        },
+        {
+            "repo_name": "c/gamma",
+            "short_name": "gamma",
+            "stars": 800,
+            "tagline": "Gamma AI tool",
+            "language": "Go",
+            "license": "MIT",
+        },
+    ]
+    valid_sheet = scout_and_direct.build_deterministic_director_sheet(fake_repos)
+
+    fake_genai = types.ModuleType("google.genai")
+    fake_types = types.ModuleType("google.genai.types")
+    fake_types.GenerateContentConfig = lambda **kw: kw  # type: ignore[attr-defined]
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config):
+            calls.append(model)
+            if model == "custom-override":
+                raise RuntimeError("503 UNAVAILABLE")
+            if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            if model == "gemini-3.8-flash":
+                return types.SimpleNamespace(text=json.dumps(valid_sheet))
+            raise AssertionError(f"Unexpected model call: {model}")
+
+    fake_genai.Client = lambda api_key: types.SimpleNamespace(models=_FakeModels())  # type: ignore[attr-defined]
+    fake_genai.types = fake_types  # type: ignore[attr-defined]
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
+
+    res = scout_and_direct.call_gemini_director(fake_repos, "fake-key")
+    assert calls == [
+        "custom-override",
+        "custom-override",
+        "custom-override",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+    ]
+    assert sleeps == [10, 20, 10, 20]
+    assert res["source_mode"] == "gemini:gemini-3.8-flash"
 
 
 

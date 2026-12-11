@@ -28,14 +28,17 @@ Every scene MUST close the curiosity loop opened by the previous scene while imm
 ## Strict Copy, Platform Copy & Audio Rules
 1. **Title & Platform Copy**:
    - `title`: 45–58 characters total, high curiosity/utility, **zero** trailing ellipsis (`...`).
-   - `platform_copy`: `{ yt_title, yt_pinned_comment, ig_caption, encore_alt_caption }` generated dynamically from the 3 repos, while preserving top-level `title` and `pinned_comment` for publisher compatibility.
-2. **Spoken Star Counts**: Format all spoken star counts `>= 1000` into natural speech (`1423` -> `"1.4K"`) in `narration_text` while keeping exact integer `stars` in HUD badges and `visual_payload`.
+   - `platform_copy`: `{ yt_title, yt_description, yt_tags, yt_pinned_comment, ig_caption, encore_alt_caption }` generated dynamically from the 3 repos:
+     * `yt_description`: 2–3 sentence summary + full clickable `https://github.com/<owner>/<repo>` URLs for all 3 repos + `#Shorts`.
+     * `yt_pinned_comment` (and top-level `pinned_comment`): Direct clickable links (`"Direct links to today's 3 open-source AI repos:\n1. https://github.com/...\n2. https://github.com/...\n3. https://github.com/..."`) — never `"Comment REPO"` on YouTube.
+     * `ig_caption` & `encore_alt_caption`: Primary `"Comment REPO"` DM trigger CTA + 5 niche hashtags.
+2. **Spoken Star Counts & Spoken `"repo"` Pronunciation**: Format all spoken star counts `>= 1000` into natural speech (`1423` -> `"1.4K"`) and keep `"repo"` / `"repos"` lowercase in `narration_text` so TTS pronounces them as words, while keeping exact integer `stars` in HUD badges and `"REPO"` uppercase in `visual_payload`, `crimson_word`, and CTA badges.
 3. **3-Tier Humanized CPU TTS Waterfall**:
    - Synthesize each scene as ONE continuous utterance via:
      1. **Tier 1 (`chatterbox-tts`)**: `ChatterboxTurboTTS.from_pretrained(device="cpu")` (with optional `assets/voices/narrator_ref.wav`). Supports expressive `[sigh]`, `[chuckle]` tags in TTS input.
-     2. **Tier 2 (`pocket-tts`)**: `TTSModel.load_model()` with `"hf://kyutai/tts-voices/alba-mackenna/casual.wav"` or local `.wav`/`.safetensors`.
+     2. **Tier 2 (`pocket-tts`)**: `TTSModel.load_model()` with `POCKET_TTS_VOICE` (default `"marius"`, falling back to `"javert"`, `"alba"`) or local `.wav`/`.safetensors`.
      3. **Tier 3 (`kokoro-onnx`)**: Offline/CI CPU fail-safe using `af_heart` + `am_adam` (`40/60` blended voice embedding).
-   - Strip `[...]` expression tags before `align_words_to_script()` (and before Tier 2/3 synthesis) so tags never appear in displayed captions.
+   - Call `normalize_text_for_tts()` right before synthesis (converting `\bREPO\b` -> `"repo"`, `\bREPOS\b` -> `"repos"`, `\bSaaS\b` -> `"sass"`, and stripping `[...]` tags when `tier != "chatterbox"`), and strip `[...]` expression tags before `align_words_to_script()` so tags never appear in displayed captions.
    - Strip only dead silences `> 0.45s` and append a **`250ms` trailing silence pad** after the final word.
 4. **Banned Filler Starters & Lazy List Transitions**:
    - NEVER start any scene or sentence with filler starters: `"Yeah"`, `"Okay"`, `"So"`, `"Um"`, `"Well"`, or `"Basically"`.

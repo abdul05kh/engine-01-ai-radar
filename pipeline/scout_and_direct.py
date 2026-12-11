@@ -29,7 +29,7 @@ GEMINI_MODEL_CASCADE = [
     "gemini-3.6-flash",
     "gemini-3.1-flash-lite",
 ]
-GEMINI_RETRY_BACKOFFS_SEC = (15, 30)
+GEMINI_RETRY_BACKOFFS_SEC = (10, 20)
 
 VALID_SFX_FILES = {"whoosh_air.wav", "sub_thump.wav", "mech_click.wav"}
 LEGACY_SFX_MAP = {
@@ -940,6 +940,14 @@ def _normalize_yt_tags(raw_tags: Any, repos: list[dict[str, Any]]) -> list[str]:
     return tags
 
 
+def _repo_url(repo: dict[str, Any]) -> str:
+    raw_url = str(repo.get("html_url") or "").strip()
+    if raw_url.startswith("https://github.com/"):
+        return raw_url
+    repo_name = str(repo.get("repo_name") or "").strip().lstrip("/")
+    return f"https://github.com/{repo_name}"
+
+
 def _build_platform_copy(
     raw_platform_copy: Any,
     title: str,
@@ -948,26 +956,41 @@ def _build_platform_copy(
 ) -> dict[str, Any]:
     src = raw_platform_copy if isinstance(raw_platform_copy, dict) else {}
     r1, r2, r3 = repos[0], repos[1], repos[2]
+    url1, url2, url3 = _repo_url(r1), _repo_url(r2), _repo_url(r3)
 
     yt_title = sanitize_title(str(src.get("yt_title") or title))
-    yt_pinned = str(src.get("yt_pinned_comment") or pinned_comment).strip()
-    if "Comment REPO" not in yt_pinned:
-        yt_pinned = pinned_comment
+
+    default_yt_pinned = (
+        f"Direct links to today's 3 open-source AI repos:\n"
+        f"1. {url1}\n"
+        f"2. {url2}\n"
+        f"3. {url3}"
+    )
+    yt_pinned = str(src.get("yt_pinned_comment") or "").strip()
+    if not yt_pinned or not all(u in yt_pinned for u in (url1, url2, url3)) or "comment repo" in yt_pinned.lower():
+        yt_pinned = default_yt_pinned
 
     s1 = r1.get("short_name") or _speakable_repo_name(str(r1.get("repo_name") or "repo 1"))
     s2 = r2.get("short_name") or _speakable_repo_name(str(r2.get("repo_name") or "repo 2"))
     s3 = r3.get("short_name") or _speakable_repo_name(str(r3.get("repo_name") or "repo 3"))
 
     default_yt_desc = (
-        f"Discover three fast-growing free open-source AI developer repositories replacing paid tools right now: "
-        f"{r1['repo_name']}, {r2['repo_name']}, and {r3['repo_name']}. "
+        f"Discover three fast-growing free open-source AI developer repositories replacing paid tools right now. "
         f"Featured workflows include {s1} ({r1.get('tagline', '').rstrip('.')}), "
-        f"{s2} ({r2.get('tagline', '').rstrip('.')}), and {s3} ({r3.get('tagline', '').rstrip('.')}) without monthly SaaS lock-in. "
-        f"Comment REPO below to receive all three GitHub links directly. #Shorts"
+        f"{s2} ({r2.get('tagline', '').rstrip('.')}), and {s3} ({r3.get('tagline', '').rstrip('.')}) without monthly SaaS lock-in.\n\n"
+        f"1. {r1['repo_name']} — {url1}\n"
+        f"2. {r2['repo_name']} — {url2}\n"
+        f"3. {r3['repo_name']} — {url3}\n\n"
+        f"#Shorts"
     )
     yt_description = str(src.get("yt_description") or "").strip() or default_yt_desc
-    if not all(r["repo_name"] in yt_description for r in (r1, r2, r3)):
-        yt_description = f"{yt_description}\n\nFeatured repos: {r1['repo_name']}, {r2['repo_name']}, {r3['repo_name']}."
+    if not all(u in yt_description for u in (url1, url2, url3)):
+        yt_description = (
+            f"{yt_description.rstrip()}\n\n"
+            f"1. {r1['repo_name']} — {url1}\n"
+            f"2. {r2['repo_name']} — {url2}\n"
+            f"3. {r3['repo_name']} — {url3}"
+        )
     if "#shorts" not in yt_description.lower():
         yt_description = f"{yt_description.rstrip()} #Shorts"
 
@@ -1031,11 +1054,10 @@ def build_deterministic_director_sheet(repos: list[dict[str, Any]]) -> dict[str,
     title = sanitize_title("3 Free AI GitHub Repos Replacing Paid Dev Tools")
     cover_headline = "3 FREE AI REPOS"
     pinned_comment = (
-        f"Today's 3 AI Radar picks:\n"
-        f"1) {r1['repo_name']} ({r1['stars']:,} stars)\n"
-        f"2) {r2['repo_name']} ({r2['stars']:,} stars)\n"
-        f"3) {r3['repo_name']} ({r3['stars']:,} stars)\n"
-        f"Comment REPO for direct links!"
+        f"Direct links to today's 3 open-source AI repos:\n"
+        f"1. {_repo_url(r1)}\n"
+        f"2. {_repo_url(r2)}\n"
+        f"3. {_repo_url(r3)}"
     )
     platform_copy = _build_platform_copy(None, title, pinned_comment, repos)
 
@@ -1156,7 +1178,7 @@ def build_deterministic_director_sheet(repos: list[dict[str, Any]]) -> dict[str,
             "visual_payload": _derive_visual_payload(4, None, repos, cover_headline, cmd4, flow4),
             "shot_direction": dict(DEFAULT_SHOT_DIRECTIONS[4]),
             "narration_text": (
-                "Skip searching GitHub manually, comment REPO below, and unlock all three links in your DMs."
+                "Skip searching GitHub manually, comment repo below, and unlock all three links in your DMs."
             ),
             "accent_color": ACCENT_PALETTE[4],
             "sfx_triggers": [
@@ -1219,12 +1241,12 @@ REPOSITORIES:
 STRICT RULES:
 1. "title": 45 to 58 characters total, high curiosity/utility, ZERO "..." ellipsis.
 2. "cover_headline": 2 to 4 bold uppercase words for the 0.0s cover hook (max 22 chars).
-3. "pinned_comment": includes all 3 exact repo_name values and ends with "Comment REPO".
+3. "pinned_comment": direct clickable GitHub URLs ("Direct links to today's 3 open-source AI repos:\\n1. https://github.com/...\\n2. https://github.com/...\\n3. https://github.com/...").
 4. "platform_copy": object with {{
      "yt_title": <=58 chars (45-58 chars), zero "...",
-     "yt_description": 3-sentence SEO summary + all 3 exact repo_name values + "#Shorts",
+     "yt_description": 2-3 sentence SEO summary + full clickable https://github.com/<owner>/<repo> URLs for all 3 repos + "#Shorts",
      "yt_tags": array of 12-15 targeted keywords totaling under 450 characters,
-     "yt_pinned_comment": lists all 3 repo_name values and ends with "Comment REPO",
+     "yt_pinned_comment": direct clickable https://github.com/... links for all 3 repos (do NOT use "Comment REPO" on YouTube),
      "ig_caption": punchy hook + all 3 repos + "Comment REPO" CTA + exactly 5 niche hashtags,
      "encore_alt_caption": alternate high-retention hook caption + "Comment REPO"
    }}.
@@ -1238,9 +1260,9 @@ STRICT RULES:
      visual_payload: {{"kind": "benchmark_race", "metric_title": "METRIC TITLE", "baseline_label": "Baseline Stack", "baseline_pct": 28, "baseline_metric_text": "1,400 ms", "repo_label": "owner/repo", "repo_metric_start": 1400, "repo_metric_end": 40, "repo_metric_unit": " ms", "finish_badge": "ZERO LOCK-IN"}}
    - scene_4 (target_start_sec: 24.0, is_rehook: true, loop_node: "REPO 03", visual_archetype: "node_collapse"): ~15-18 words closing Loop 3 with Repo #3 + opening Loop 4.
      visual_payload: {{"kind": "node_collapse", "stage_title": "ARCHITECTURE CORE", "orbit_labels": ["file1.py", ... 12-18 short labels], "core_label": "REPO", "before_value": 142, "after_value": 1.8, "unit": "MB", "result_badge": "100% FREE · MIT"}}
-   - scene_5 (target_start_sec: 28.0, is_rehook: false, loop_node: "UNLOCK", visual_archetype: "dm_mockup_cta"): ~10-14 words closing Loop 4 + payoff ending with "Comment REPO".
+   - scene_5 (target_start_sec: 28.0, is_rehook: false, loop_node: "UNLOCK", visual_archetype: "dm_mockup_cta"): ~10-14 words closing Loop 4 + payoff ending with lowercase "comment repo" in narration_text (while visual_payload keeps "comment_keyword": "REPO").
      visual_payload: {{"kind": "dm_mockup_cta", "account_handle": "@futuresignal.ai", "comment_keyword": "REPO", "dm_sender": "Future Signal AI", "dm_message": "Future Signal AI sent you 3 GitHub links", "dm_repo_list": ["repo1", "repo2", "repo3"]}}
-6. Format all spoken star counts >= 1000 into natural speech in narration_text (e.g. 1423 -> "1.4K") while keeping exact integer stars in the "stars" field and HUD badges.
+6. Format all spoken star counts >= 1000 into natural speech in narration_text (e.g. 1423 -> "1.4K") while keeping exact integer stars in the "stars" field and HUD badges. ALWAYS write "repo" and "repos" in lowercase in narration_text (never uppercase "REPO") so TTS pronounces them as words; keep "REPO" uppercase in visual_payload and CTA badges.
 7. Synthesize each scene's narration_text as ONE continuous natural utterance (NO <break> XML tags; optional [sigh] or [chuckle] expression tags are allowed sparingly). NEVER start any sentence with filler words ("Yeah", "Okay", "So", "Um", "Well", "Basically") or lazy list transitions ("First up", "Next", "Finally"). Never stutter/repeat a repo name twice in a row.
 8. Every scene must include:
    - id, is_rehook, loop_node, visual_archetype, visual_payload, target_start_sec, repo_name, stars (integer), tagline (<= 8 words), narration_text, accent_color (hex),
@@ -1384,10 +1406,7 @@ def validate_and_normalize_sheet(
 ) -> dict[str, Any]:
     title = sanitize_title(str(raw.get("title") or "3 Free AI GitHub Repos Replacing Paid Dev Tools"))
     cover_headline = str(raw.get("cover_headline") or "3 FREE AI REPOS").strip().upper()[:24]
-    pinned_comment = str(raw.get("pinned_comment") or "").strip()
-    if "Comment REPO" not in pinned_comment:
-        repo_lines = "\n".join(f"- {r['repo_name']}" for r in repos)
-        pinned_comment = f"Today's 3 AI Radar repos:\n{repo_lines}\nComment REPO for direct links!"
+    raw_pinned = str(raw.get("pinned_comment") or "").strip()
 
     raw_scenes = raw.get("scenes")
     if not isinstance(raw_scenes, list) or len(raw_scenes) < 5:
@@ -1410,6 +1429,8 @@ def validate_and_normalize_sheet(
 
         narration = strip_banned_starters(str(sc.get("narration_text") or ""))
         narration = _normalize_spoken_stars_in_narration(narration, repos)
+        narration = re.sub(r"\bREPOS\b", "repos", narration)
+        narration = re.sub(r"\bREPO\b", "repo", narration)
         # Eliminate accidental consecutive repeated repo names (single-word, 2-char, or hyphen/space variants)
         narration = re.sub(
             r"\b([A-Za-z0-9_-]{2,})\s*[:,\-\u2014\u2013]\s*\1\b",
@@ -1427,7 +1448,7 @@ def validate_and_normalize_sheet(
                 flags=re.IGNORECASE,
             )
         if idx == 4 and "comment repo" not in narration.lower():
-            narration = f"{narration.rstrip('.!?')}. Comment REPO right now."
+            narration = f"{narration.rstrip('.!?')}. Comment repo right now."
         fallback_stars = default_repo["stars"] if default_repo else sum(r["stars"] for r in repos)
         stars_val = _parse_stars(sc.get("stars"), fallback_stars)
         license_val = str(
@@ -1507,9 +1528,10 @@ def validate_and_normalize_sheet(
     platform_copy = _build_platform_copy(
         raw.get("platform_copy"),
         title=title,
-        pinned_comment=pinned_comment,
+        pinned_comment=raw_pinned,
         repos=repos,
     )
+    pinned_comment = platform_copy["yt_pinned_comment"]
 
     return {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
